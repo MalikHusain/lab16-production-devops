@@ -1,3 +1,4 @@
+
 pipeline {
     agent any
 
@@ -7,13 +8,14 @@ pipeline {
     }
 
     stages {
+
         stage('Checkout') {
             steps {
                 checkout scm
             }
         }
 
-        stage('Test') {
+        stage('Install Dependencies and Test') {
             steps {
                 sh '''
                     python3 -m venv .venv
@@ -27,21 +29,27 @@ pipeline {
         stage('Build Docker Image') {
             steps {
                 sh '''
-                    docker build -t ${IMAGE_NAME}:${IMAGE_TAG} ./app
+                    docker build \
+                        -t ${IMAGE_NAME}:${IMAGE_TAG} \
+                        ./app
                 '''
             }
         }
 
-        stage('Push to Docker Hub') {
+        stage('Push Image to Docker Hub') {
             steps {
-                withCredentials([usernamePassword(
-                    credentialsId: 'dockerhub-creds',
-                    usernameVariable: 'DOCKER_USER',
-                    passwordVariable: 'DOCKER_TOKEN'
-                )]) {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub-creds',
+                        usernameVariable: 'DOCKERHUB_USERNAME',
+                        passwordVariable: 'DOCKERHUB_TOKEN'
+                    )
+                ]) {
                     sh '''
-                        echo "$DOCKER_TOKEN" | docker login \
-                            -u "$DOCKER_USER" --password-stdin
+                        set +x
+                        echo "$DOCKERHUB_TOKEN" | docker login \
+                            -u "$DOCKERHUB_USERNAME" \
+                            --password-stdin
 
                         docker push ${IMAGE_NAME}:${IMAGE_TAG}
 
@@ -50,14 +58,36 @@ pipeline {
                 }
             }
         }
+
+        stage('Deploy Using Ansible') {
+            steps {
+                sh '''
+                    ansible-playbook \
+                        -i localhost, \
+                        -c local \
+                        ansible/deploy.yml \
+                        -e "docker_image=${IMAGE_NAME} image_tag=${IMAGE_TAG}"
+                '''
+            }
+        }
+
+        stage('Verify Deployment') {
+            steps {
+                sh '''
+                    curl --fail --retry 5 --retry-delay 3 \
+                        http://localhost:5010/health
+                '''
+            }
+        }
     }
 
     post {
-        always {
-            echo 'Pipeline execution completed.'
-        }
         success {
-            echo 'Docker image successfully pushed to Docker Hub!'
+            echo 'CI/CD pipeline completed successfully!'
+        }
+
+        failure {
+            echo 'CI/CD pipeline failed. Check the stage logs.'
         }
     }
 }
